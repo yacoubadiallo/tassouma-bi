@@ -1,0 +1,178 @@
+version: '3.8'
+
+networks:
+  tassouma_network:
+    driver: bridge
+
+services:
+  # ==========================================
+  # 1. COMPOSANTS DE L'ARCHITECTURE INITIALE
+  # ==========================================
+
+  # Base Source Django/MySQL alimentée automatiquement avec ton dump
+  mysql_source:
+    image: mysql:8.0
+    container_name: tassouma_mysql_source
+    environment:
+      MYSQL_DATABASE: projetbi
+      MYSQL_ROOT_PASSWORD: ${MYSQL_ROOT_PWD}
+    ports:
+      - "3306:3306"
+    volumes:
+      - mysql_data:/var/lib/mysql
+      - ./init_db:/docker-entrypoint-initdb.d
+    networks:
+      - tassouma_network
+
+  # Le Data Lake MinIO (Stockage Objet S3 - Couche Bronze)
+  minio:
+    image: minio/minio:latest
+    container_name: tassouma_data_lake
+    ports:
+      - "9000:9000"
+      - "9001:9001"
+    environment:
+      MINIO_ROOT_USER: admin_tassouma
+      MINIO_ROOT_PASSWORD: ${MINIO_PWD}
+    volumes:
+      - minio_data:/data
+    command: server /data --console-address ":9001"
+    networks:
+      - tassouma_network
+
+  # Le Data Warehouse PostgreSQL (Schémas Raw, Staging, Marts)
+  postgres_dwh:
+    image: postgres:15
+    container_name: tassouma_dwh
+    ports:
+      - "5432:5432"
+    environment:
+      POSTGRES_DB: tassouma_dwh
+      POSTGRES_USER: de_senior
+      POSTGRES_PASSWORD: ${POSTGRES_DWH_PWD}
+    volumes:
+      - postgres_data:/var/lib/postgresql/data
+    networks:
+      - tassouma_network
+
+  # Le Moteur de Transformation dbt
+  dbt:
+    image: ghcr.io/dbt-labs/dbt-postgres:1.7.3
+    container_name: tassouma_dbt
+    volumes:
+      - ./dbt_project:/usr/app/dbt_project
+    profiles:
+      - cli_only
+    environment:
+      DBT_PROFILES_DIR: /usr/app/dbt_project
+    working_dir: /usr/app/dbt_project
+    networks:
+      - tassouma_network
+    depends_on:
+      - postgres_dwh
+
+  # Pipeline d'ingestion automatique
+  ingestion_worker:
+    image: python:3.11-slim
+    container_name: tassouma_ingestion_worker
+    volumes:
+      - ./ingestion:/app
+    working_dir: /app
+    command: sh -c "pip install -r requirements.txt && python ingest.py"
+    networks:
+      - tassouma_network
+    depends_on:
+      - mysql_source
+      - minio
+      - postgres_dwh
+
+  # Data Lab pour l'équipe Data Science (Jupyter Lab)
+  jupyter_lab:
+    image: jupyter/scipy-notebook:latest
+    container_name: tassouma_data_lab
+    ports:
+      - "8888:8888"
+    volumes:
+      - ./data_lab:/home/jovyan/work
+    environment:
+      - JUPYTER_ENABLE_LAB=yes
+      - JUPYTER_TOKEN=tassouma_lab_2026
+    networks:
+      - tassouma_network
+    depends_on:
+      - postgres_dwh
+
+  # Restitution Métier & Business Intelligence (Metabase)
+  metabase:
+    image: metabase/metabase:latest
+    container_name: tassouma_bi_metabase
+    ports:
+      - "3000:3000"
+    volumes:
+      - metabase_data:/metabase-data
+    networks:
+      - tassouma_network
+    depends_on:
+      - postgres_dwh
+
+  # ==========================================
+  # 2. BRIQUES COMPLÉMENTAIRES D'ORCHESTRATION (AIRFLOW)
+  # ==========================================
+
+  # Base de données PostgreSQL dédiée au stockage des métadonnées d'Airflow
+  airflow_db:
+    image: postgres:15
+    container_name: tassouma_airflow_db
+    environment:
+      POSTGRES_USER: airflow
+      POSTGRES_PASSWORD: ${AIRFLOW_DB_PWD}
+      POSTGRES_DB: airflow
+    volumes:
+      - airflow_db_data:/var/lib/postgresql/data
+    networks:
+      - tassouma_network
+
+  # Le Webserver d'Airflow : L'interface graphique sur le port 8080
+  airflow_webserver:
+    image: apache/airflow:2.7.1-python3.11
+    container_name: tassouma_airflow_webserver
+    ports:
+      - "8080:8080"
+    depends_on:
+      - airflow_db
+    environment:
+      AIRFLOW__CORE__LOAD_EXAMPLES: 'False'
+      AIRFLOW__CORE__EXECUTOR: SequentialExecutor
+      AIRFLOW__DATABASE__SQL_ALCHEMY_CONN: postgresql+psycopg2://airflow:${AIRFLOW_DB_PWD}@airflow_db/airflow
+    command: webserver
+    volumes:
+      - ./airflow/dags:/opt/airflow/dags
+      - ./airflow/logs:/opt/airflow/logs
+    networks:
+      - tassouma_network
+
+  # Le Scheduler d'Airflow : Le moteur de planification en tâche de fond
+  airflow_scheduler:
+    image: apache/airflow:2.7.1-python3.11
+    container_name: tassouma_airflow_scheduler
+    depends_on:
+      - airflow_db
+    environment:
+      AIRFLOW__CORE__LOAD_EXAMPLES: 'False'
+      AIRFLOW__CORE__EXECUTOR: SequentialExecutor
+      AIRFLOW__DATABASE__SQL_ALCHEMY_CONN: postgresql+psycopg2://airflow:${AIRFLOW_DB_PWD}@airflow_db/airflow
+    command: scheduler
+    volumes:
+      - ./airflow/dags:/opt/airflow/dags
+      - ./airflow/logs:/opt/airflow/logs
+      - /var/run/docker.sock:/var/run/docker.sock
+    networks:
+      - tassouma_network
+
+# Déclaration centralisée de l'ensemble des volumes nommés
+volumes:
+  mysql_data:
+  postgres_data:
+  minio_data:
+  metabase_data:
+  airflow_db_data:

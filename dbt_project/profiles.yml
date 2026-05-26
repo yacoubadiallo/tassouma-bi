@@ -1,0 +1,13 @@
+# dbt_project/profiles.yml
+tassouma_profile:
+  outputs:
+    dev:
+      type: postgres
+      host: postgres_dwh # Nom du service dans le Docker Compose
+      user: de_senior
+      password: dwh_password_2026
+      port: 5432
+      dbname: tassouma_dwh
+      schema: mart # Schéma cible final de notre modèle en étoile
+      threads: 4
+  target: dev

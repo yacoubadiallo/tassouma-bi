@@ -1,0 +1,17 @@
+version: 2
+
+sources:
+  - name: tassouma_raw
+    schema: raw_source
+    tables:
+      - name: core_produit
+      - name: core_categorie
+      - name: core_marque
+      - name: core_promotion
+      - name: core_vente
+      - name: core_lignevente
+      - name: core_boutique
+      - name: core_ville 
+      - name: core_pays
+      - name: core_centre
+      - name: auth_user
